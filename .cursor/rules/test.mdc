@@ -1,0 +1,525 @@
+---
+alwaysApply: true
+---
+
+
+# Context
+- 專案使用 Vite + React 18 + TypeScript (strict 模式)
+- 路由：React Router DOM v6
+- UI: Tailwind CSS + shadcn/ui 元件 + Lucide React 圖示
+- 狀態管理：@tanstack/react-query + Zustand
+- 表單處理：React Hook Form + Zod
+- 後端: Supabase（Auth、Storage、Postgres+pgvector、Edge Functions）
+- AI: Gemini API (gemini-embedding-001 + Gemini 2.0 Flash)
+- 支付: Stripe 訂閱系統
+
+# Technical Preferences
+
+## 檔案與命名規範
+- 檔案副檔名統一 `.ts`、`.tsx`
+- 元件檔案：PascalCase，對應元件名稱；功能函式：camelCase
+- CSS class 統一用 Tailwind 原子類別，禁止內聯 style
+- 使用 Feature-based 架構組織程式碼
+
+## Vite + React Router DOM
+- 使用 React Router DOM v6 進行路由管理
+- 元件使用函數式元件和 Hooks
+- 為所有 data fetching 元件加入 loading / error 狀態
+- 使用 React.lazy() 進行程式碼分割
+- 環境變數使用 `import.meta.env.VITE_*`
+
+## Supabase 整合
+- 使用標準的 @supabase/supabase-js
+- 使用 createClient() 建立客戶端
+- RLS：所有寫入、查詢操作應自動帶上 user_id = auth.uid()
+- 使用 pgvector 進行向量搜尋
+- Edge Functions 使用 Deno 環境
+
+## RAG AI 模組
+- Hierarchical RAG：先 document-level，再 section-level、paragraph-level
+- Fusion RAG：合併 top-k chunks，組成 prompt，串流回應
+- 使用 Gemini API 進行文字嵌入 (gemini-embedding-001)
+- 使用 Gemini 2.0 Flash 進行聊天生成
+- Prompt 必帶 metadata（頁碼、chunk_type、document_id）
+
+## React Query 狀態管理
+- 所有 API 呼叫包裝成 React Query hooks
+- cacheTime ≥ 5 分鐘，staleTime ≥ 1 分鐘
+- 使用 useMutation 進行資料變更
+- 實作樂觀更新 (Optimistic Updates)
+
+## React Hook Form + Zod
+- 驗證 Schema 放 `lib/validations.ts`
+- 表單組件使用 `useForm({ resolver: zodResolver(schema) })`
+- 所有表單輸入必須有 Zod 驗證
+
+## UI 元件規範
+- 所有表單元素、按鈕、卡片都用 shadcn/ui 提供的元件
+- 圖示皆用 Lucide React，如 `<Upload />`、`<Send />`
+- 支援暗黑模式 (next-themes)
+- 響應式設計優先
+
+## 安全與最佳實踐
+- 禁止硬編碼 API Key；一律使用 `import.meta.env.VITE_*`
+- 所有非同步呼叫必包 try/catch，並 log error
+- 提交 PR 前跑 eslint (Airbnb) + prettier + 型別檢查
+- 實作適當的錯誤邊界
+
+# Examples
+
+## RAG API 呼叫 React Query Hook
+```typescript
+// lib/hooks/useChat.ts
+import { useMutation } from '@tanstack/react-query'
+import { createClient } from '@/lib/supabase/client'
+import { HierarchicalRAG, FusionRAG } from '@/lib/rag'
+
+export function useChat(documentId: string) {
+  const supabase = createClient()
+  
+  const mutation = useMutation({
+    mutationFn: async (question: string) => {
+      // 1. 呼叫 Hierarchical RAG
+      const chunks = await new HierarchicalRAG().search(question, documentId)
+      // 2. 呼叫 Fusion RAG 串流
+      return new FusionRAG().fuseAndGenerate(chunks, question)
+    }
+  })
+  
+  return mutation
+}
+```
+
+## Supabase 客戶端配置
+```typescript
+// lib/supabase/client.ts
+import { createClient } from '@supabase/supabase-js'
+
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL
+const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
+
+export const supabase = createClient(supabaseUrl, supabaseAnonKey)
+```
+
+## Edge Function 範例
+```typescript
+// supabase/functions/process-pdf/index.ts
+import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
+import { createClient } from '@supabase/supabase-js'
+
+serve(async (req) => {
+  const { documentId } = await req.json()
+  
+  const supabase = createClient(
+    Deno.env.get('SUPABASE_URL')!,
+    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
+  )
+  
+  // 處理邏輯：下載 PDF → chunk → embedding → 寫入 document_chunks
+  return new Response(
+    JSON.stringify({ success: true }), 
+    { headers: { 'Content-Type': 'application/json' } }
+  )
+})
+```
+
+## 環境變數配置
+```typescript
+// lib/env.ts
+export const env = {
+  VITE_SUPABASE_URL: import.meta.env.VITE_SUPABASE_URL,
+  VITE_SUPABASE_ANON_KEY: import.meta.env.VITE_SUPABASE_ANON_KEY,
+  VITE_GEMINI_API_KEY: import.meta.env.VITE_GEMINI_API_KEY,
+  VITE_STRIPE_PUBLISHABLE_KEY: import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY,
+} as const
+```
+
+## 表單驗證範例
+```typescript
+// lib/validations.ts
+import { z } from 'zod'
+
+export const loginSchema = z.object({
+  email: z.string().email('請輸入有效的電子郵件'),
+  password: z.string().min(8, '密碼至少需要 8 個字元'),
+})
+
+export const uploadDocumentSchema = z.object({
+  file: z.instanceof(File).refine(
+    (file) => file.size <= 50 * 1024 * 1024 * 1024, // 50GB
+    '檔案大小不能超過 50GB'
+  ),
+})
+```
+
+## 元件範例
+```typescript
+// components/ui/FileUpload.tsx
+import { useForm } from 'react-hook-form'
+import { zodResolver } from '@hookform/resolvers/zod'
+import { uploadDocumentSchema } from '@/lib/validations'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Upload } from 'lucide-react'
+
+export function FileUpload() {
+  const form = useForm({
+    resolver: zodResolver(uploadDocumentSchema),
+  })
+
+  const onSubmit = async (data: z.infer<typeof uploadDocumentSchema>) => {
+    // 處理檔案上傳
+  }
+
+  return (
+    <form onSubmit={form.handleSubmit(onSubmit)}>
+      <Input type="file" {...form.register('file')} />
+      <Button type="submit">
+        <Upload className="mr-2 h-4 w-4" />
+        上傳文檔
+      </Button>
+    </form>
+  )
+}
+```
+
+## 路由配置範例
+```typescript
+// src/app/router/index.tsx
+import { createBrowserRouter } from 'react-router-dom'
+import { lazy, Suspense } from 'react'
+
+const Dashboard = lazy(() => import('@/features/dashboard/pages/Dashboard'))
+const DocumentViewer = lazy(() => import('@/features/documents/pages/DocumentViewer'))
+const Chat = lazy(() => import('@/features/chat/pages/Chat'))
+
+export const router = createBrowserRouter([
+  {
+    path: '/',
+    element: <Dashboard />,
+  },
+  {
+    path: '/documents/:id',
+    element: (
+      <Suspense fallback={<div>Loading...</div>}>
+        <DocumentViewer />
+      </Suspense>
+    ),
+  },
+  {
+    path: '/chat',
+    element: (
+      <Suspense fallback={<div>Loading...</div>}>
+        <Chat />
+      </Suspense>
+    ),
+  },
+])
+```
+
+## 錯誤處理範例
+```typescript
+// lib/error-handler.ts
+export class AppError extends Error {
+  constructor(
+    message: string,
+    public code: string,
+    public statusCode?: number
+  ) {
+    super(message)
+    this.name = 'AppError'
+  }
+}
+
+export const handleError = (error: unknown) => {
+  if (error instanceof AppError) {
+    console.error(`[${error.code}] ${error.message}`)
+  } else {
+    console.error('Unexpected error:', error)
+  }
+}
+```
+
+## 效能優化範例
+```typescript
+// hooks/useOptimizedQuery.ts
+import { useQuery } from '@tanstack/react-query'
+
+export function useOptimizedQuery<T>(
+  queryKey: string[],
+  queryFn: () => Promise<T>,
+  options?: {
+    staleTime?: number
+    cacheTime?: number
+  }
+) {
+  return useQuery({
+    queryKey,
+    queryFn,
+    staleTime: options?.staleTime ?? 5 * 60 * 1000, // 5 分鐘
+    cacheTime: options?.cacheTime ?? 10 * 60 * 1000, // 10 分鐘
+  })
+}
+```
+
+---
+# Context
+- 專案使用 Vite + React 18 + TypeScript (strict 模式)
+- 路由：React Router DOM v6
+- UI: Tailwind CSS + shadcn/ui 元件 + Lucide React 圖示
+- 狀態管理：@tanstack/react-query + Zustand
+- 表單處理：React Hook Form + Zod
+- 後端: Supabase（Auth、Storage、Postgres+pgvector、Edge Functions）
+- AI: Gemini API (gemini-embedding-001 + Gemini 2.0 Flash)
+- 支付: Stripe 訂閱系統
+
+# Technical Preferences
+
+## 檔案與命名規範
+- 檔案副檔名統一 `.ts`、`.tsx`
+- 元件檔案：PascalCase，對應元件名稱；功能函式：camelCase
+- CSS class 統一用 Tailwind 原子類別，禁止內聯 style
+- 使用 Feature-based 架構組織程式碼
+
+## Vite + React Router DOM
+- 使用 React Router DOM v6 進行路由管理
+- 元件使用函數式元件和 Hooks
+- 為所有 data fetching 元件加入 loading / error 狀態
+- 使用 React.lazy() 進行程式碼分割
+- 環境變數使用 `import.meta.env.VITE_*`
+
+## Supabase 整合
+- 使用標準的 @supabase/supabase-js
+- 使用 createClient() 建立客戶端
+- RLS：所有寫入、查詢操作應自動帶上 user_id = auth.uid()
+- 使用 pgvector 進行向量搜尋
+- Edge Functions 使用 Deno 環境
+
+## RAG AI 模組
+- Hierarchical RAG：先 document-level，再 section-level、paragraph-level
+- Fusion RAG：合併 top-k chunks，組成 prompt，串流回應
+- 使用 Gemini API 進行文字嵌入 (gemini-embedding-001)
+- 使用 Gemini 2.0 Flash 進行聊天生成
+- Prompt 必帶 metadata（頁碼、chunk_type、document_id）
+
+## React Query 狀態管理
+- 所有 API 呼叫包裝成 React Query hooks
+- cacheTime ≥ 5 分鐘，staleTime ≥ 1 分鐘
+- 使用 useMutation 進行資料變更
+- 實作樂觀更新 (Optimistic Updates)
+
+## React Hook Form + Zod
+- 驗證 Schema 放 `lib/validations.ts`
+- 表單組件使用 `useForm({ resolver: zodResolver(schema) })`
+- 所有表單輸入必須有 Zod 驗證
+
+## UI 元件規範
+- 所有表單元素、按鈕、卡片都用 shadcn/ui 提供的元件
+- 圖示皆用 Lucide React，如 `<Upload />`、`<Send />`
+- 支援暗黑模式 (next-themes)
+- 響應式設計優先
+
+## 安全與最佳實踐
+- 禁止硬編碼 API Key；一律使用 `import.meta.env.VITE_*`
+- 所有非同步呼叫必包 try/catch，並 log error
+- 提交 PR 前跑 eslint (Airbnb) + prettier + 型別檢查
+- 實作適當的錯誤邊界
+
+# Examples
+
+## RAG API 呼叫 React Query Hook
+```typescript
+// lib/hooks/useChat.ts
+import { useMutation } from '@tanstack/react-query'
+import { createClient } from '@/lib/supabase/client'
+import { HierarchicalRAG, FusionRAG } from '@/lib/rag'
+
+export function useChat(documentId: string) {
+  const supabase = createClient()
+  
+  const mutation = useMutation({
+    mutationFn: async (question: string) => {
+      // 1. 呼叫 Hierarchical RAG
+      const chunks = await new HierarchicalRAG().search(question, documentId)
+      // 2. 呼叫 Fusion RAG 串流
+      return new FusionRAG().fuseAndGenerate(chunks, question)
+    }
+  })
+  
+  return mutation
+}
+```
+
+## Supabase 客戶端配置
+```typescript
+// lib/supabase/client.ts
+import { createClient } from '@supabase/supabase-js'
+
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL
+const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
+
+export const supabase = createClient(supabaseUrl, supabaseAnonKey)
+```
+
+## Edge Function 範例
+```typescript
+// supabase/functions/process-pdf/index.ts
+import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
+import { createClient } from '@supabase/supabase-js'
+
+serve(async (req) => {
+  const { documentId } = await req.json()
+  
+  const supabase = createClient(
+    Deno.env.get('SUPABASE_URL')!,
+    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
+  )
+  
+  // 處理邏輯：下載 PDF → chunk → embedding → 寫入 document_chunks
+  return new Response(
+    JSON.stringify({ success: true }), 
+    { headers: { 'Content-Type': 'application/json' } }
+  )
+})
+```
+
+## 環境變數配置
+```typescript
+// lib/env.ts
+export const env = {
+  VITE_SUPABASE_URL: import.meta.env.VITE_SUPABASE_URL,
+  VITE_SUPABASE_ANON_KEY: import.meta.env.VITE_SUPABASE_ANON_KEY,
+  VITE_GEMINI_API_KEY: import.meta.env.VITE_GEMINI_API_KEY,
+  VITE_STRIPE_PUBLISHABLE_KEY: import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY,
+} as const
+```
+
+## 表單驗證範例
+```typescript
+// lib/validations.ts
+import { z } from 'zod'
+
+export const loginSchema = z.object({
+  email: z.string().email('請輸入有效的電子郵件'),
+  password: z.string().min(8, '密碼至少需要 8 個字元'),
+})
+
+export const uploadDocumentSchema = z.object({
+  file: z.instanceof(File).refine(
+    (file) => file.size <= 50 * 1024 * 1024 * 1024, // 50GB
+    '檔案大小不能超過 50GB'
+  ),
+})
+```
+
+## 元件範例
+```typescript
+// components/ui/FileUpload.tsx
+import { useForm } from 'react-hook-form'
+import { zodResolver } from '@hookform/resolvers/zod'
+import { uploadDocumentSchema } from '@/lib/validations'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Upload } from 'lucide-react'
+
+export function FileUpload() {
+  const form = useForm({
+    resolver: zodResolver(uploadDocumentSchema),
+  })
+
+  const onSubmit = async (data: z.infer<typeof uploadDocumentSchema>) => {
+    // 處理檔案上傳
+  }
+
+  return (
+    <form onSubmit={form.handleSubmit(onSubmit)}>
+      <Input type="file" {...form.register('file')} />
+      <Button type="submit">
+        <Upload className="mr-2 h-4 w-4" />
+        上傳文檔
+      </Button>
+    </form>
+  )
+}
+```
+
+## 路由配置範例
+```typescript
+// src/app/router/index.tsx
+import { createBrowserRouter } from 'react-router-dom'
+import { lazy, Suspense } from 'react'
+
+const Dashboard = lazy(() => import('@/features/dashboard/pages/Dashboard'))
+const DocumentViewer = lazy(() => import('@/features/documents/pages/DocumentViewer'))
+const Chat = lazy(() => import('@/features/chat/pages/Chat'))
+
+export const router = createBrowserRouter([
+  {
+    path: '/',
+    element: <Dashboard />,
+  },
+  {
+    path: '/documents/:id',
+    element: (
+      <Suspense fallback={<div>Loading...</div>}>
+        <DocumentViewer />
+      </Suspense>
+    ),
+  },
+  {
+    path: '/chat',
+    element: (
+      <Suspense fallback={<div>Loading...</div>}>
+        <Chat />
+      </Suspense>
+    ),
+  },
+])
+```
+
+## 錯誤處理範例
+```typescript
+// lib/error-handler.ts
+export class AppError extends Error {
+  constructor(
+    message: string,
+    public code: string,
+    public statusCode?: number
+  ) {
+    super(message)
+    this.name = 'AppError'
+  }
+}
+
+export const handleError = (error: unknown) => {
+  if (error instanceof AppError) {
+    console.error(`[${error.code}] ${error.message}`)
+  } else {
+    console.error('Unexpected error:', error)
+  }
+}
+```
+
+## 效能優化範例
+```typescript
+// hooks/useOptimizedQuery.ts
+import { useQuery } from '@tanstack/react-query'
+
+export function useOptimizedQuery<T>(
+  queryKey: string[],
+  queryFn: () => Promise<T>,
+  options?: {
+    staleTime?: number
+    cacheTime?: number
+  }
+) {
+  return useQuery({
+    queryKey,
+    queryFn,
+    staleTime: options?.staleTime ?? 5 * 60 * 1000, // 5 分鐘
+    cacheTime: options?.cacheTime ?? 10 * 60 * 1000, // 10 分鐘
+  })
+}
+```
+
+---
